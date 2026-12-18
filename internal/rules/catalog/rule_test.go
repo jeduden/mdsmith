@@ -4497,7 +4497,9 @@ func TestIsExcluded_EmptyPatternSkipped(t *testing.T) {
 // be reached with an unvalidated pattern via checkInjection /
 // checkCaseMismatches, which bypass the gensection engine's Validate pass.
 func TestIsExcluded_MalformedPatternNeverMatches(t *testing.T) {
-	pattern := "{x[,a}"
+	// The empty class "[]" makes the pattern invalid, but MatchUnvalidated
+	// still matches "a" through the empty second brace alternative.
+	pattern := "a{[],}"
 	require.False(t, doublestar.ValidatePattern(pattern),
 		"precondition: pattern must be invalid for this test to be meaningful")
 	require.True(t, doublestar.MatchUnvalidated(pattern, "a"),
