@@ -49,12 +49,28 @@ func (r *Rule) Check(f *lint.File) []lint.Diagnostic {
 // the same list items goldmark would, with the same marker line and
 // nesting level, so the per-item indent verdict is byte-identical.
 func (r *Rule) checkLayer0(f *lint.File) []lint.Diagnostic {
+	spaces := r.effectiveSpaces()
 	_, items := listscan.Parse(f.Lines)
 	var diags []lint.Diagnostic
+	stack := make([]int, 0, 8)
 	for _, it := range items {
-		if d, ok := r.verdict(f, it.Level, it.Line); ok {
-			diags = append(diags, d)
+		if it.Level < len(stack) {
+			stack = stack[:it.Level]
 		}
+		if it.Level > 0 {
+			expected := 0
+			for _, w := range stack {
+				expected += max(spaces, w)
+			}
+			if d, ok := r.verdict(f, it.Level, it.Line, expected); ok {
+				diags = append(diags, d)
+			}
+		}
+		w := 2
+		if it.Line >= 1 && it.Line <= len(f.Lines) {
+			w = markerWidth(f.Lines[it.Line-1])
+		}
+		stack = append(stack, w)
 	}
 	return diags
 }
@@ -74,29 +90,80 @@ func (r *Rule) CheckNode(n ast.Node, entering bool, f *lint.File) []lint.Diagnos
 	if !ok {
 		return nil
 	}
+	level := nestingLevel(listItem)
+	if level == 0 {
+		return nil
+	}
 	line := firstLineOfListItem(f, listItem)
-	if d, ok := r.verdict(f, nestingLevel(listItem), line); ok {
+	expected := expectedIndentForItem(f, listItem, r.effectiveSpaces())
+	if d, ok := r.verdict(f, level, line, expected); ok {
 		return []lint.Diagnostic{d}
 	}
 	return nil
+}
+
+func (r *Rule) effectiveSpaces() int {
+	if r.Spaces <= 0 {
+		return 2
+	}
+	return r.Spaces
+}
+
+// expectedIndentForItem computes the expected leading-space indent for a nested
+// list item by summing max(spaces, markerWidth) over each ancestor ListItem so
+// children under ordered parents (e.g. "1. " -> 3, "10. " -> 4) stay nested per
+// CommonMark.
+func expectedIndentForItem(f *lint.File, li *ast.ListItem, spaces int) int {
+	expected := 0
+	for p := li.Parent(); p != nil; p = p.Parent() {
+		parentItem, ok := p.(*ast.ListItem)
+		if !ok {
+			continue
+		}
+		w := 2
+		if pLine := firstLineOfListItem(f, parentItem); pLine >= 1 && pLine <= len(f.Lines) {
+			w = markerWidth(f.Lines[pLine-1])
+		}
+		expected += max(spaces, w)
+	}
+	return expected
+}
+
+// markerWidth returns the CommonMark minimum content offset (marker plus one
+// space) for a list item marker line: 2 for unordered markers ("- ", "* ", "+ ")
+// and len(digits)+2 for ordered markers ("1. " -> 3, "10. " -> 4).
+func markerWidth(line []byte) int {
+	i := astutil.CountLeadingSpaces(line)
+	if i >= len(line) {
+		return 2
+	}
+	switch line[i] {
+	case '-', '*', '+':
+		return 2
+	}
+	if line[i] >= '0' && line[i] <= '9' {
+		start := i
+		for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+			i++
+		}
+		if i < len(line) && (line[i] == '.' || line[i] == ')') {
+			return (i - start) + 2
+		}
+	}
+	return 2
 }
 
 // verdict is the shared per-item check both the AST (CheckNode) and Layer
 // 0 (checkLayer0) paths drive: level is the item's nesting level and line
 // its 1-based marker line. A top-level item (level 0) or an
 // out-of-range line is skipped.
-func (r *Rule) verdict(f *lint.File, level, line int) (lint.Diagnostic, bool) {
-	spaces := r.Spaces
-	if spaces <= 0 {
-		spaces = 2
-	}
+func (r *Rule) verdict(f *lint.File, level, line, expectedIndent int) (lint.Diagnostic, bool) {
 	if level == 0 {
 		return lint.Diagnostic{}, false
 	}
 	if line < 1 || line > len(f.Lines) {
 		return lint.Diagnostic{}, false
 	}
-	expectedIndent := level * spaces
 	actualIndent := astutil.CountLeadingSpaces(f.Lines[line-1])
 	if actualIndent == expectedIndent {
 		return lint.Diagnostic{}, false
@@ -237,7 +304,7 @@ func collectIndentAdjustments(f *lint.File, spaces int) map[int]int {
 			return ast.WalkContinue, nil
 		}
 
-		expectedIndent := level * spaces
+		expectedIndent := expectedIndentForItem(f, listItem, spaces)
 		line := firstLineOfListItem(f, listItem)
 		if line < 1 || line > len(f.Lines) {
 			return ast.WalkContinue, nil

@@ -264,3 +264,72 @@ func TestCheck_NilASTMatchesAST(t *testing.T) {
 			"nil-AST diagnostics must match AST for %q", string(src))
 	}
 }
+
+func TestCheck_OrderedParentMarkerWidth(t *testing.T) {
+	tests := []struct {
+		name     string
+		src      string
+		spaces   int
+		wantDiag int
+		wantMsg  string
+	}{
+		{
+			name:   "single-digit ordered parent with 3-space bullet child",
+			src:    "# Steps\n\n1. Build the binary.\n   - Use the pinned toolchain.\n   - Keep the cache.\n2. Run the tests.\n",
+			spaces: 2,
+		},
+		{
+			name:   "two-digit ordered parent with 4-space bullet child",
+			src:    "10. Build the binary.\n    - Use the pinned toolchain.\n",
+			spaces: 2,
+		},
+		{
+			name:   "ordered parent then unordered child then grandchild",
+			src:    "1. Step\n   - Sub\n     - SubSub\n",
+			spaces: 2,
+		},
+		{
+			name:     "over-indented bullet under ordered parent expects 3 spaces",
+			src:      "1. Step\n     - Too indented\n",
+			spaces:   2,
+			wantDiag: 1,
+			wantMsg:  "list indent should be 3 spaces, found 5",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := lint.NewFile("steps.md", []byte(tc.src))
+			require.NoError(t, err)
+			r := &Rule{Spaces: tc.spaces}
+
+			astDiags := r.Check(f)
+			require.Len(t, astDiags, tc.wantDiag, "AST path diagnostics: %+v", astDiags)
+			if tc.wantMsg != "" {
+				assert.Equal(t, tc.wantMsg, astDiags[0].Message)
+			}
+
+			// Verify nil-AST (Layer-0) path produces byte-identical diagnostics.
+			fNoAST, err := lint.NewFile("steps.md", []byte(tc.src))
+			require.NoError(t, err)
+			fNoAST.AST = nil
+			l0Diags := r.Check(fNoAST)
+			assert.Equal(t, astDiags, l0Diags, "Layer-0 diagnostics must match AST path")
+		})
+	}
+}
+
+func TestFix_PreservesNestingUnderOrderedParent(t *testing.T) {
+	src := []byte("1. Build the binary.\n     - Use the pinned toolchain.\n")
+	f, err := lint.NewFile("steps.md", src)
+	require.NoError(t, err)
+	r := &Rule{Spaces: 2}
+
+	fixed := r.Fix(f)
+	assert.Equal(t, "1. Build the binary.\n   - Use the pinned toolchain.\n", string(fixed))
+
+	// Re-checking the fixed file must report zero diagnostics.
+	f2, err := lint.NewFile("steps.md", fixed)
+	require.NoError(t, err)
+	assert.Empty(t, r.Check(f2))
+}
